@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f8">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f1117">
+<title>Movies</title>
+<link rel="stylesheet" href="static/movies.css">
+<link rel="icon" href="static/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<div id="app" aria-live="off"></div>
+
+<div id="bulk" class="bulk hidden">
+  <span id="bulk-n" class="n"></span>
+  <button id="bulk-rename" class="btn">Rename</button>
+  <button id="bulk-delete" class="btn danger">Delete</button>
+  <button id="bulk-cancel" class="btn">Cancel</button>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<video id="video" preload="metadata" playsinline></video>
+
+<script src="static/movies.js"></script>
+</body>
+</html>
