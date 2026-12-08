@@ -438,7 +438,7 @@ def enqueue(catalog):
     Idempotent per (kind, relpath)."""
     jobs = [(0, "probe", m["relpath"]) for m in catalog["movies"] if not m["probed"]]
     jobs += [(1 if m["playable"] else 2, "thumb", m["relpath"])
-             for m in catalog["movies"] if thumb_state(m) != "cached"]
+             for m in catalog["movies"] if thumb_state(m) == "missing"]
     with _queue_lock:
         base = len(_queue)
         for i, (prio, kind, rel) in enumerate(jobs):

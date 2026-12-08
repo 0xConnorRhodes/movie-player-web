@@ -140,6 +140,11 @@ def test_thumb_failure_leaves_a_marker_so_nobody_retries_forever(lib, tmp_path, 
     assert library.thumb_state(movie) == "missing"
     assert library.ensure_thumb(movie, wait=False) is None  # ran ffmpeg again (still failing): still no thumb
     assert (time.time() - marker.stat().st_mtime) < 60  # and the marker was re-stamped
+    # While the marker is fresh the file is not even queued: no ffmpeg
+    # runs on every page load for a file that cannot be thumbnailed.
+    library._queue.clear(); library._queued.clear()
+    library.enqueue(library.scan())
+    assert ("thumb", "Show/Movie.mkv") not in {(k, r) for _p, _s, k, r in library._queue}
 
 
 def seek_stub(tmp_path, fails_above, log):
