@@ -130,8 +130,56 @@ def test_thumb_failure_leaves_a_marker_so_nobody_retries_forever(lib, tmp_path, 
     movie = library.movie_for_path(lib / "Show" / "Movie.mkv")
     assert library.ensure_thumb(movie) is None
     key = library.thumb_key("Show/Movie.mkv", 3, movie["mtime"])
-    assert (library.thumb_dir() / (key + ".none")).is_file()
-    assert library.ensure_thumb(movie) is None  # marker short-circuits, no ffmpeg run
+    marker = library.thumb_dir() / (key + ".none")
+    assert marker.is_file()
+    assert library.ensure_thumb(movie) is None  # fresh marker short-circuits, no ffmpeg run
+    assert library.thumb_state(movie) == "failed"
+    # A marker only lasts a day: after that the file is tried again.
+    import os, time
+    os.utime(marker, (time.time() - library.THUMB_MARKER_TTL - 60,) * 2)
+    assert library.thumb_state(movie) == "missing"
+    assert library.ensure_thumb(movie, wait=False) is None  # ran ffmpeg again (still failing): still no thumb
+    assert (time.time() - marker.stat().st_mtime) < 60  # and the marker was re-stamped
+
+
+def seek_stub(tmp_path, fails_above, log):
+    """ffmpeg stand-in that logs every -ss value and fails for seeks at
+    or above `fails_above` (a seek past the end of the file)."""
+    stub = tmp_path / "ffmpeg-seek-stub"
+    limit = str(fails_above)
+    script = [
+        "#!/bin/sh",
+        'prev=""; for a in "$@"; do if [ "$prev" = "-ss" ]; then echo "$a" >> "' + str(log) + '"; fi; prev="$a"; done',
+        'ss=$(tail -n 1 "' + str(log) + '")',
+        'if echo "$ss" | awk -v limit=' + limit + " '{ exit !($1 >= limit) }'; then exit 1; fi",
+        'for last; do :; done',
+        'printf "\\377\\330thumb" > "$last"',
+    ]
+    stub.write_text("\n".join(script) + "\n")
+    stub.chmod(0o755)
+    return str(stub)
+
+
+def test_thumb_falls_back_to_shorter_seeks_when_the_duration_is_unknown(lib, tmp_path, monkeypatch):
+    # Unprobed short file: the old 60 s guess sought past the end and
+    # the file was marked unthumbnailable for good.
+    log = tmp_path / "seeks.log"
+    monkeypatch.setattr(library, "FFMPEG", seek_stub(tmp_path, 5, log))
+    movie = library.movie_for_path(lib / "Show" / "EP1.mp4")
+    assert movie["durationMs"] is None
+    assert library.ensure_thumb(movie) is not None
+    assert library.thumb_state(movie) == "cached"
+    assert log.read_text().split() == ["10.00", "1.00"]  # 10 s failed, 1 s worked, no marker
+    assert not list(library.thumb_dir().glob("*.none"))
+
+
+def test_thumb_prefers_ten_percent_when_the_duration_is_known(lib, tmp_path, monkeypatch):
+    log = tmp_path / "seeks.log"
+    monkeypatch.setattr(library, "FFMPEG", seek_stub(tmp_path, 999, log))
+    movie = dict(library.movie_for_path(lib / "Show" / "EP1.mp4"), durationMs=20_000)
+    assert library._thumb_seeks(movie) == [2.0, 10.0, 1.0, 0.0]
+    assert library.ensure_thumb(movie) is not None
+    assert log.read_text().split() == ["2.00"]
 
 
 def test_thumb_request_path_never_waits_for_a_slot(lib, tmp_path, monkeypatch):
@@ -181,6 +229,16 @@ def test_run_job_probes_then_thumbs(lib, tmp_path, monkeypatch):
     library._run_job("thumb", "Show/EP1.mp4")
     assert library.thumb_file(by["Show/EP1.mp4"]) is not None
     library._run_job("thumb", "Show/notes.txt")  # not media: ignored, no crash
+    library._queue.clear()
+    library._queued.clear()
+    # A file that has its thumbnail is never queued again: the queue
+    # empties and stays empty instead of churning on every state call.
+    cat = library.scan()
+    assert ("thumb", "Show/EP1.mp4") not in {(k, r) for k, r in library._queue}
+    library.enqueue(cat)
+    queued = {(k, r) for _p, _s, k, r in library._queue}
+    assert ("thumb", "Show/EP1.mp4") not in queued
+    assert sum(1 for k, _r in queued if k == "thumb") == 9  # the other nine are still missing
     library._queue.clear()
     library._queued.clear()
 

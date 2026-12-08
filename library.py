@@ -48,6 +48,10 @@ DURATIONS_NAME = ".web-durations.json"
 THUMB_WIDTH = 320
 PROBE_TIMEOUT = 120
 THUMB_TIMEOUT = 120
+# A thumbnail failure is remembered for this long, then tried again: a
+# transient cause (a half-synced file, a busy disk) must not cost the
+# file its thumbnail forever.
+THUMB_MARKER_TTL = 24 * 3600
 
 LIBRARY_DIR = Path(os.environ.get("MOVIES_LIBRARY_DIR", "/path/to/videos"))
 STATE_DIR = Path(os.environ.get("MOVIES_STATE_DIR", Path.home() / ".local/state/movies-web"))
@@ -219,28 +223,64 @@ def thumb_file(movie):
     return out if out.is_file() else None
 
 
+def _marker_fresh(marker):
+    try:
+        return (time.time() - marker.stat().st_mtime) < THUMB_MARKER_TTL
+    except OSError:
+        return False
+
+
+def thumb_state(movie):
+    """'cached', 'failed' (a fresh failure marker), or 'missing'."""
+    key = thumb_key(movie["relpath"], movie["size"], movie["mtime"])
+    if (thumb_dir() / (key + ".jpg")).is_file():
+        return "cached"
+    if _marker_fresh(thumb_dir() / (key + ".none")):
+        return "failed"
+    return "missing"
+
+
+def _thumb_seeks(movie):
+    """Where to grab the frame, in order of preference. ~10% in when the
+    duration is known (past any intro black, representative); otherwise
+    guesses that also work for a clip a few seconds long. A seek past
+    the end yields no frame at all, so short files need the fallbacks."""
+    dur_s = (movie.get("durationMs") or 0) / 1000
+    if dur_s:
+        first = min(max(1.0, dur_s * 0.10), 600.0)
+        candidates = [first, dur_s / 2, 1.0, 0.0]
+    else:
+        candidates = [10.0, 1.0, 0.0]
+    out = []
+    for c in candidates:
+        if c not in out:
+            out.append(c)
+    return out
+
+
 def ensure_thumb(movie, wait=True):
     """Cached thumbnail path, generating it with ffmpeg on a miss.
 
-    None when the file has no decodable frame (a .none marker stops
-    retry storms; the key includes size and mtime, so a replaced file
-    gets a fresh key) or when both ffmpeg slots are busy and wait is
-    False (the request path must not queue behind the background
-    worker: a thread parked there is a stalled video stream).
+    None when the file has no decodable frame at any seek (a .none
+    marker, valid for THUMB_MARKER_TTL, stops retry storms; the key
+    includes size and mtime, so a replaced file gets a fresh key) or
+    when both ffmpeg slots are busy and wait is False (the request path
+    must not queue behind the background worker: a thread parked there
+    is a stalled video stream).
     """
     key = thumb_key(movie["relpath"], movie["size"], movie["mtime"])
     out = thumb_dir() / (key + ".jpg")
     if out.is_file():
         return out
     marker = thumb_dir() / (key + ".none")
-    if marker.is_file() or not FFMPEG:
+    if not FFMPEG or (marker.is_file() and _marker_fresh(marker)):
         return None
     with _thumb_locks_lock:
         lock = _thumb_locks.setdefault(key, threading.Lock())
     with lock:
         if out.is_file():
             return out
-        if marker.is_file():
+        if marker.is_file() and _marker_fresh(marker):
             return None
         if not _ffmpeg_slots.acquire(blocking=wait):
             return None
@@ -252,29 +292,31 @@ def ensure_thumb(movie, wait=True):
 
 def _make_thumb(movie, out, marker):
     tmp = out.with_name(out.name + f".tmp{os.getpid()}")
-    try:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        # A frame ~10% in: past any intro black, representative, and an
-        # input seek so a big file costs one keyframe read.
-        dur_s = (movie.get("durationMs") or 0) / 1000
-        seek = min(max(1.0, dur_s * 0.10), 600.0) if dur_s else 60.0
-        cmd = [
-            FFMPEG, "-y", "-v", "error", "-ss", f"{seek:.2f}",
-            "-i", str(LIBRARY_DIR / movie["relpath"]),
-            "-frames:v", "1", "-vf", f"scale={THUMB_WIDTH}:-2",
-            "-q:v", "4", "-f", "mjpeg", str(tmp),
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=THUMB_TIMEOUT)
-        if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
-            tmp.replace(out)
-            marker.unlink(missing_ok=True)
-            return out
-        log.info("thumbnail failed for %s: %s", movie["relpath"], proc.stderr[-300:])
-    except (subprocess.SubprocessError, OSError) as exc:
-        log.info("thumbnail failed for %s: %s", movie["relpath"], exc)
+    last_err = ""
+    for seek in _thumb_seeks(movie):
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            # An input seek so a big file costs one keyframe read.
+            cmd = [
+                FFMPEG, "-y", "-v", "error", "-ss", f"{seek:.2f}",
+                "-i", str(LIBRARY_DIR / movie["relpath"]),
+                "-frames:v", "1", "-vf", f"scale={THUMB_WIDTH}:-2",
+                "-q:v", "4", "-f", "mjpeg", str(tmp),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=THUMB_TIMEOUT)
+            if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
+                tmp.replace(out)
+                marker.unlink(missing_ok=True)
+                return out
+            last_err = proc.stderr[-300:]
+        except (subprocess.SubprocessError, OSError) as exc:
+            last_err = str(exc)
+    log.info("thumbnail failed for %s: %s", movie["relpath"], last_err)
     tmp.unlink(missing_ok=True)
     try:
+        # Re-stamp the marker so the TTL counts from this failure.
         marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.unlink(missing_ok=True)
         marker.write_bytes(b"")
     except OSError:
         pass
@@ -389,10 +431,14 @@ def scan():
 
 def enqueue(catalog):
     """Queue uncached durations (all first: a probe is fast and the page
-    shows durations), then thumbnails (playable before the rest: each
-    is an ffmpeg seek on a big file). Idempotent per (kind, relpath)."""
+    shows durations), then missing thumbnails (playable before the
+    rest: each is an ffmpeg seek on a big file). A file that already
+    has its thumbnail is never queued again, so the queue empties and
+    stays empty; a failed one comes back once its marker expires.
+    Idempotent per (kind, relpath)."""
     jobs = [(0, "probe", m["relpath"]) for m in catalog["movies"] if not m["probed"]]
-    jobs += [(1 if m["playable"] else 2, "thumb", m["relpath"]) for m in catalog["movies"]]
+    jobs += [(1 if m["playable"] else 2, "thumb", m["relpath"])
+             for m in catalog["movies"] if thumb_state(m) != "cached"]
     with _queue_lock:
         base = len(_queue)
         for i, (prio, kind, rel) in enumerate(jobs):
