@@ -61,7 +61,12 @@ async function post(path, body, keepalive) {
 
 const S = { movies: [], byPath: new Map(), folders: [], history: {}, loaded: false, probing: 0, pending: 0, historyError: null };
 const sel = new Set();        // checked relpaths (bulk actions)
-const P = { rel: null, timer: null, autoplay: false, applyingSeek: false, suppress: false, clip: null };
+// seekTarget: the time of the last seek this code requested (resume,
+// preview, a clip handle). The seeked event that lands on it is ours and
+// writes nothing; any other completed seek is the user's (native seek
+// bar, Previous Positions) and is written. A boolean flag cannot tell
+// them apart once a drag completes two seeks.
+const P = { rel: null, timer: null, seekTimer: null, seekTarget: null, autoplay: false, suppress: false, clip: null };
 let route = { name: "home", q: "" };
 let pollTimer = null;
 let dialogs = 0;
@@ -373,9 +378,10 @@ function writeProgress(kind) {
 
 function leavePlayer() {
   stopTimer();
+  clearTimeout(P.seekTimer);
   if (!P.rel) return;
   if (!video.paused && !video.ended) writeProgress("pause");
-  P.rel = null; P.clip = null; P.suppress = false;
+  P.rel = null; P.clip = null; P.seekTarget = null; P.suppress = false;
   video.pause();
   video.classList.remove("in-stage");
   video.removeAttribute("src");
@@ -391,7 +397,8 @@ async function openMovie(rel) {
   }
   if (P.rel && P.rel !== rel) leavePlayer();
   stopTimer(); closeMenu();
-  P.rel = rel; P.clip = null; P.applyingSeek = false; P.suppress = false;
+  P.rel = rel; P.clip = null; P.seekTarget = null; P.suppress = false;
+  clearTimeout(P.seekTimer);
   render();
   // Pre-play reconcile: a fresh pull of the doc, as the phone does at file open.
   let h = S.history[rel] || null;
@@ -406,8 +413,8 @@ async function openMovie(rel) {
     if (P.rel !== rel) return;
     const durMs = (isFinite(video.duration) ? video.duration : 0) * 1000;
     if (!fin && h && h.positionMs > RESUME_MIN_MS && h.positionMs < durMs - ENDED_TOLERANCE_MS) {
-      P.applyingSeek = true;
-      video.currentTime = h.positionMs / 1000;
+      P.seekTarget = h.positionMs / 1000;
+      video.currentTime = P.seekTarget;
     } else if (fin && h) {
       // Starting over: the first progress write lifts the flag on the doc.
       S.history[rel] = Object.assign({}, h, { finished: false, positionMs: 0 });
@@ -424,9 +431,12 @@ video.addEventListener("pause", () => {
   if (!video.ended && !(P.clip && P.clip.previewing)) writeProgress("pause");
 });
 video.addEventListener("seeked", () => {
-  if (P.applyingSeek) { P.applyingSeek = false; return; }
+  if (P.seekTarget != null && Math.abs(video.currentTime - P.seekTarget) < 0.05) { P.seekTarget = null; return; }
   if (!P.rel || P.suppress || (P.clip && P.clip.drag)) return;
-  writeProgress("seek");
+  // A drag on the native seek bar completes several seeks on the way;
+  // one write once the scrub settles, like the phone's seekedTo.
+  clearTimeout(P.seekTimer);
+  P.seekTimer = setTimeout(() => writeProgress("seek"), 400);
 });
 video.addEventListener("ended", () => {
   if (!P.rel) return;
@@ -528,7 +538,7 @@ function openClip() {
 }
 function closeClip() {
   const c = P.clip;
-  if (c && c.previewing) { c.previewing = false; video.pause(); P.applyingSeek = true; video.currentTime = c.prePos / 1000; }
+  if (c && c.previewing) { c.previewing = false; video.pause(); P.seekTarget = c.prePos / 1000; video.currentTime = P.seekTarget; }
   P.clip = null;
   render();
 }
@@ -548,18 +558,31 @@ function renderClipPanel() {
   const xToTime = (x) => { const r = tl.getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)) * clipDur(); };
   tl.addEventListener("pointerdown", (ev) => {
     ev.preventDefault();
-    const h = ev.target.closest(".h");
-    let which = h ? h.id.slice(-1) : null;
-    const t = xToTime(ev.clientX);
-    if (!which) { const c = P.clip; which = Math.abs(t - c.a) <= Math.abs(t - c.b) ? "a" : "b"; setClipEdge(which, t); }
+    const c = P.clip; if (!c) return;
+    const r = tl.getBoundingClientRect();
+    const dur = clipDur() || 1;
+    const xa = r.left + (c.a / dur) * r.width, xb = r.left + (c.b / dur) * r.width;
+    const da = Math.abs(ev.clientX - xa), db = Math.abs(ev.clientX - xb);
+    // Handles sit 0.3 s apart at minimum, which on a long video is less
+    // than their width: pick the handle whose centre is nearest the
+    // press rather than whichever element is on top, or one of them
+    // becomes ungrabbable.
+    const HIT = 22;
+    let which = da <= db ? "a" : "b";
+    if (da > HIT && db > HIT) setClipEdge(which, xToTime(ev.clientX));  // a press on the track
     P.clip.drag = which;
+    $("#tl-" + which).classList.add("drag");
     tl.setPointerCapture(ev.pointerId);
   });
   tl.addEventListener("pointermove", (ev) => { if (P.clip && P.clip.drag) setClipEdge(P.clip.drag, xToTime(ev.clientX)); });
   // Handle drags scrub the video only: the resume point in the history
   // doc stays where playback was (the periodic writer and pause/seek
   // snapshots are suppressed while scrubbing or previewing).
-  const endDrag = () => { if (P.clip) P.clip.drag = null; };
+  const endDrag = () => {
+    if (!P.clip || !P.clip.drag) return;
+    $("#tl-" + P.clip.drag)?.classList.remove("drag");
+    P.clip.drag = null;
+  };
   tl.addEventListener("pointerup", endDrag);
   tl.addEventListener("pointercancel", endDrag);
   $("#clip-x").addEventListener("click", () => { $("#clip-btn").click(); });
@@ -574,8 +597,16 @@ function setClipEdge(which, t) {
   const c = P.clip; if (!c) return;
   const dur = clipDur();
   t = Math.round(Math.min(dur, Math.max(0, t)));
-  if (which === "a") c.a = Math.max(0, Math.min(t, c.b - 300));
-  else c.b = Math.min(dur, Math.max(t, c.a + 300));
+  // The two handles push each other (0.3 s apart at minimum) instead of
+  // clamping in place: dragging the end left past the start drags the
+  // start along with it, so they can never collapse onto each other.
+  if (which === "a") {
+    c.a = Math.max(0, Math.min(t, dur - 300));
+    c.b = Math.max(c.b, c.a + 300);
+  } else {
+    c.b = Math.min(dur, Math.max(t, 300));
+    c.a = Math.min(c.a, c.b - 300);
+  }
   // Pausing to scrub records the playback position first (the pause
   // write every other pause gets), then the seeks that follow never
   // touch the history doc: the async pause event is suppressed for a
@@ -586,8 +617,8 @@ function setClipEdge(which, t) {
     P.suppress = true;
     setTimeout(() => { P.suppress = false; }, 0);
   }
-  video.currentTime = t / 1000;
-  P.applyingSeek = true;
+  P.seekTarget = t / 1000;
+  video.currentTime = P.seekTarget;
   updateClipUI();
 }
 
@@ -612,8 +643,8 @@ function updateClipUI() {
 function startPreview() {
   const c = P.clip; if (!clipValid() || c.previewing) return;
   c.previewing = true; c.prePos = video.currentTime * 1000;
-  P.applyingSeek = true;
-  video.currentTime = c.a / 1000;
+  P.seekTarget = c.a / 1000;
+  video.currentTime = P.seekTarget;
   video.play().catch(() => {});
   updateClipUI();
 }
@@ -629,8 +660,8 @@ function stopPreview() {
   // watched position is still where the preview started.
   P.suppress = true;
   video.pause();
-  P.applyingSeek = true;
-  video.currentTime = c.prePos / 1000;
+  P.seekTarget = c.prePos / 1000;
+  video.currentTime = P.seekTarget;
   setTimeout(() => { P.suppress = false; }, 0);
   updateClipUI();
 }

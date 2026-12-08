@@ -57,7 +57,9 @@ def test_sync_contract_in_the_client():
 def test_resume_and_start_over():
     js = read("static/movies.js")
     assert "h.positionMs > RESUME_MIN_MS && h.positionMs < durMs - ENDED_TOLERANCE_MS" in js
-    assert "video.currentTime = h.positionMs / 1000;" in js
+    # The resume seek is the code's own (target time recorded, so its
+    # seeked event writes nothing).
+    assert "P.seekTarget = h.positionMs / 1000;\n      video.currentTime = P.seekTarget;" in js
     # A finished movie starts over and the local flag clears.
     assert "{ finished: false, positionMs: 0 }" in js
 
@@ -95,6 +97,19 @@ def test_player_has_speed_previous_positions_up_next_and_clip():
     assert "Save clip" in js and "Set start here" in js and "Set end here" in js and "Preview" in js
     assert 'id="tl-a"' in js and 'id="tl-b"' in js and "Length" in js
     assert "api/clip" in js
+
+
+def test_player_has_the_standard_browser_controls():
+    # The settled design: standard browser video controls (seek bar, time
+    # readout, play/pause) plus the app's own speed, Previous Positions and
+    # Up Next. They are a closed UA shadow root, so a headless screenshot
+    # shows them only on hover or pause: pin the attribute here.
+    html = read("templates/index.html")
+    assert '<video id="video" controls preload="metadata" playsinline></video>' in html
+    js = read("static/movies.js")
+    # A native scrubber drag completes several seeks: one write once it settles.
+    assert 'P.seekTimer = setTimeout(() => writeProgress("seek"), 400);' in js
+    assert "clearTimeout(P.seekTimer);" in js
 
 
 def test_spacebar_toggles_playback():
