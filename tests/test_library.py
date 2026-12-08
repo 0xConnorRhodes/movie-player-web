@@ -140,11 +140,22 @@ def test_thumb_failure_leaves_a_marker_so_nobody_retries_forever(lib, tmp_path, 
     assert library.thumb_state(movie) == "missing"
     assert library.ensure_thumb(movie, wait=False) is None  # ran ffmpeg again (still failing): still no thumb
     assert (time.time() - marker.stat().st_mtime) < 60  # and the marker was re-stamped
+
+
+def test_a_fresh_failure_marker_is_not_requeued(lib, tmp_path, monkeypatch):
     # While the marker is fresh the file is not even queued: no ffmpeg
     # runs on every page load for a file that cannot be thumbnailed.
+    monkeypatch.setattr(library, "FFMPEG", ffmpeg_stub(tmp_path, ok=False))
+    cat = library.scan()
+    movie = next(m for m in cat["movies"] if m["relpath"] == "Show/Movie.mkv")
+    assert library.ensure_thumb(library.movie_for_path(lib / "Show" / "Movie.mkv")) is None
+    assert library.thumb_state(movie) == "failed"
     library._queue.clear(); library._queued.clear()
-    library.enqueue(library.scan())
-    assert ("thumb", "Show/Movie.mkv") not in {(k, r) for _p, _s, k, r in library._queue}
+    library.enqueue(cat)
+    queued = {(k, r) for _p, _s, k, r in library._queue}
+    assert ("thumb", "Show/Movie.mkv") not in queued
+    assert ("thumb", "Show/EP1.mp4") in queued  # the missing ones still are
+    library._queue.clear(); library._queued.clear()
 
 
 def seek_stub(tmp_path, fails_above, log):
