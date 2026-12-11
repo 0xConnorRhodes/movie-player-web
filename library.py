@@ -37,7 +37,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-# apps/android/movie_player data/MediaSupport.kt VIDEO set.
+# MediaSupport.kt VIDEO set in the android-movie-player repo (split out of Forge 2026-12-11).
 VIDEO_EXTS = {"mp4", "mkv", "webm", "avi", "mov", "flv", "ts", "m4v", "3gp",
              "mpeg", "mpg", "ogv"}
 # Browser-native containers. No transcoding or remuxing in v1.
