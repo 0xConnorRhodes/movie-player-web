@@ -1,23 +1,20 @@
-"""Shared fixtures for the movies web app tests.
+"""Shared fixtures for the Movie Player web app tests.
 
-FakeCouch has the call surface the movies sync layer uses from
-_couch.CouchDB: POST _find (selector on relpath), GET _all_docs, and
+FakeCouch has the call surface the sync layer uses from
+couch.CouchDB: POST _find (selector on relpath), GET _all_docs, and
 body-style POST writes to the database root with real _rev conflict
 behavior. A GET or POST that puts a doc id in a URL path fails the
 test outright: ids never travel in a path in this app.
+
+Every fixture is fake or disposable: no test touches a real CouchDB,
+holds a production credential, or names one (run-checks enforces
+that).
 """
 
 import hashlib
-import json
-import sys
-from pathlib import Path
 
 import pytest
 import requests
-
-APP_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(APP_DIR))
-sys.path.insert(0, str(APP_DIR.parent.parent))
 
 DB = "media-playback_history"
 
@@ -108,7 +105,7 @@ class FakeSession:
 
 
 class FakeDB:
-    """Stand-in for _couch.CouchDB over a FakeSession store."""
+    """Stand-in for couch.CouchDB over a FakeSession store."""
 
     def __init__(self, store):
         self.store = store

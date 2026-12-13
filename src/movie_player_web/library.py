@@ -1,7 +1,8 @@
-"""Library scanning for the movies web app (movies.example.com).
+"""Library scanning for the Movie Player web app.
 
-The catalog is the video library on disk: /path/to/videos
-(MOVIES_LIBRARY_DIR), the file sync folder the Android Movie Player
+The catalog is the video library on disk: MOVIES_LIBRARY_DIR, the
+configured library root (required; the package ships no default and
+refuses to scan without it), the same folder the Android Movie Player
 browses, so a file's path under that root is the relpath that keys its
 media-playback_history doc on every device. Listing rules are the
 Android app's FolderListing: hidden names (leading dot) are skipped,
@@ -53,10 +54,17 @@ THUMB_TIMEOUT = 120
 # file its thumbnail forever.
 THUMB_MARKER_TTL = 24 * 3600
 
-LIBRARY_DIR = Path(os.environ.get("MOVIES_LIBRARY_DIR", "/path/to/videos"))
+# The library root is required configuration, never a default: the
+# app fails clearly (RuntimeError from require_root, a 503 from the
+# state route) until the host sets MOVIES_LIBRARY_DIR. See env.example
+# for the shape of the environment.
+LIBRARY_DIR = (
+    Path(os.environ["MOVIES_LIBRARY_DIR"])
+    if os.environ.get("MOVIES_LIBRARY_DIR") else None
+)
 STATE_DIR = Path(os.environ.get("MOVIES_STATE_DIR", Path.home() / ".local/state/movies-web"))
-# ffmpeg/ffprobe come from the web-tools service PATH (pkgs.ffmpeg in
-# modules/services/web-tools.nix); resolved here once at import.
+# ffmpeg/ffprobe come from the host service's PATH; resolved here once
+# at import.
 FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
 
@@ -74,6 +82,16 @@ _ffmpeg_slots = threading.BoundedSemaphore(2)  # ffmpeg procs at once, whole pro
 
 
 # --- names --------------------------------------------------------------------
+
+
+def require_root():
+    """The configured library root, or a clear failure. Nothing may
+    silently run against a default location."""
+    if LIBRARY_DIR is None:
+        raise RuntimeError(
+            "MOVIES_LIBRARY_DIR is not set: the library root is required "
+            "configuration and this package ships no default (see env.example)")
+    return LIBRARY_DIR
 
 
 def ext_of(name):
@@ -198,10 +216,11 @@ def forget(relpath):
 
 def set_root(root):
     """Point the scanner at another library root (tests) and reset the
-    in-memory cache."""
+    in-memory cache. None restores the unset state (tests run without
+    the environment's root so they can never touch it)."""
     global LIBRARY_DIR, _cache
     with _cache_lock:
-        LIBRARY_DIR = Path(root)
+        LIBRARY_DIR = Path(root) if root is not None else None
         _cache = None
 
 
@@ -396,7 +415,7 @@ def movie_for_path(path):
     """Catalog record for one file inside the library (thumbnail
     keying on the request path)."""
     st = path.stat()
-    rel = path.resolve().relative_to(LIBRARY_DIR.resolve()).as_posix()
+    rel = path.resolve().relative_to(require_root().resolve()).as_posix()
     return _movie(rel, st, _load_cache())
 
 
@@ -405,7 +424,8 @@ def _empty_root():
 
 
 def scan():
-    """{folders, movies, probing}: the whole tree.
+    """{folders, movies, probing}: the whole tree (the root must be
+    configured).
 
     `folders` are the root's subfolders in displayed order; videos at
     the root itself hang off a nameless folder listed last. `movies` is
@@ -413,9 +433,10 @@ def scan():
     files whose duration is not cached yet (the background worker's
     first pass fills them in).
     """
+    lib = require_root()
     cache = _load_cache()
     movies = []
-    root = _scan_folder(LIBRARY_DIR, "", cache, movies) if LIBRARY_DIR.is_dir() else _empty_root()
+    root = _scan_folder(lib, "", cache, movies) if lib.is_dir() else _empty_root()
     folders = list(root["subfolders"])
     if root["files"]:
         folders.append({k: v for k, v in root.items() if k != "subfolders"})
@@ -502,7 +523,7 @@ def _worker():
 
 
 def _run_job(kind, rel):
-    path = LIBRARY_DIR / rel
+    path = require_root() / rel
     try:
         st = os.stat(path, follow_symlinks=False)
     except OSError:

@@ -1,8 +1,9 @@
 import json
 
+import flask
 import pytest
 
-import app as app_module
+import movie_player_web.blueprint as app_module
 from conftest import FakeDB, build_library, ffmpeg_stub, rp
 
 
@@ -15,6 +16,9 @@ def lib(tmp_path):
 
 @pytest.fixture
 def client(store, tmp_path, monkeypatch, lib):
+    """The blueprint mounted the way the host mounts it (register(),
+    the real mount contract), against a fake DB and a disposable
+    library root."""
     real_root = app_module.library_mod.LIBRARY_DIR
     app_module.library_mod.set_root(lib)
     monkeypatch.setattr(app_module.library_mod, "STATE_DIR", tmp_path / "state")
@@ -22,8 +26,10 @@ def client(store, tmp_path, monkeypatch, lib):
     monkeypatch.setattr(app_module.library_mod, "ensure_worker", lambda catalog: None)
     fake = FakeDB(store)
     monkeypatch.setattr(app_module, "_db", lambda: fake)
-    app_module.app.config["TESTING"] = True
-    with app_module.app.test_client() as c:
+    app = flask.Flask(__name__)
+    app.config["TESTING"] = True
+    app_module.register(app, "")
+    with app.test_client() as c:
         yield c
     app_module.library_mod.set_root(real_root)
 
@@ -63,8 +69,10 @@ def test_state_survives_a_couch_outage(store, tmp_path, monkeypatch, lib):
         raise RuntimeError("couch down")
 
     monkeypatch.setattr(app_module, "_db", boom)
-    app_module.app.config["TESTING"] = True
-    data = app_module.app.test_client().get("/api/state").get_json()
+    app = flask.Flask(__name__)
+    app.config["TESTING"] = True
+    app_module.register(app, "")
+    data = app.test_client().get("/api/state").get_json()
     assert len(data["movies"]) == 10 and data["history"] == {}
     assert "couch down" in data["historyError"]
 
@@ -349,3 +357,21 @@ def test_clip_failure_leaves_no_file_behind(client, lib, tmp_path, monkeypatch):
     assert [p.name for p in (lib / "Show" / "Clips").iterdir()] == ["EP2_00-01-00_00-01-15.mp4"]
     monkeypatch.setattr(app_module.library_mod, "FFMPEG", None)
     assert client.post("/api/clip", json={"relpath": "Show/EP1.mp4", "startMs": 10000, "endMs": 20000}).status_code == 500
+
+
+# --- required configuration ---------------------------------------------------
+
+
+def test_state_fails_clearly_without_a_library_root(store, tmp_path, monkeypatch):
+    """No built-in library location: the state route surfaces the
+    configuration failure instead of serving an empty catalog."""
+    app_module.library_mod.set_root(None)
+    monkeypatch.setattr(app_module.library_mod, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(app_module.library_mod, "ensure_worker", lambda catalog: None)
+    monkeypatch.setattr(app_module, "_db", lambda: FakeDB(store))
+    app = flask.Flask(__name__)
+    app.config["TESTING"] = True
+    app_module.register(app, "")
+    r = app.test_client().get("/api/state")
+    assert r.status_code == 503
+    assert "MOVIES_LIBRARY_DIR" in r.get_json()["error"]

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "movie-player-web"
+version = "0.1.0"
+description = "Movie Player web: the web half of the Android Movie Player, packaged as a Flask blueprint for a shared web-tools host."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "flask>=3.0",
+    "requests>=2.34",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/movie_player_web"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

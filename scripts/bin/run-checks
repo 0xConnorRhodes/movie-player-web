@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# run-checks: the push gate for this repo, and the on-demand check
+# entry. Run it by hand for a full check, or let git run it (the
+# global pre-push hook on the maintainer's machines invokes it with
+# git's ref-update lines, and it then scans exactly the commits a
+# push would add).
+#
+# Two layers:
+#
+# 1. The repo's own suite: the unit tests (fakes only, never a real
+#    CouchDB), plus the production-reference gate: test code must
+#    never name a local production CouchDB address, a bare production
+#    credential variable, or production secret files. Live checks
+#    take their CouchDB coordinates from an ephemeral instance's
+#    environment, never literals. This gate exists because a test
+#    once authenticated to production CouchDB as the admin with a
+#    wrong password and locked the account. (Private host names are
+#    the central gate's forbidden-string lists, not this grep.)
+#
+# 2. The central public gate, thin pointer by design: the checks
+#    themselves (the secrets scan, the forbidden private strings, the
+#    commit message and identity rules, the never-tracked-files
+#    audit) are defined once, centrally, and are read live at check
+#    time, so a new forbidden string blocks pushes here without any
+#    change to this repo. Fail closed: no central checkout, no gate,
+#    no push.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+if ! command -v uv >/dev/null 2>&1; then
+  echo "run-checks: FAIL: uv is not on PATH; the test suite cannot run" >&2
+  exit 1
+fi
+
+uv run pytest -q
+
+if grep -RInE '127\.0\.0\.1:5984|(^|[^A-Z_])COUCH_(URL|USER|PASSWORD)|sops|secrets\.yaml' tests; then
+  echo "run-checks: FAIL: production reference in test code (above)" >&2
+  exit 1
+fi
+
+root="$(pwd)"
+gate="$HOME/code/home/checks/check-public-gate"
+if [ ! -x "$gate" ]; then
+  echo "run-checks: FAIL: the central check suite is missing at $gate" >&2
+  echo "run-checks: the push stays blocked until that checkout exists" >&2
+  exit 1
+fi
+
+if [ $# -gt 0 ]; then
+  exec "$gate" --repo movie-player-web --repo-dir "$root" --stdin
+fi
+exec "$gate" --repo movie-player-web --repo-dir "$root"

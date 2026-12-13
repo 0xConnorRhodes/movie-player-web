@@ -1,63 +1,60 @@
-"""Movies web app: movies.example.com.
+"""Movie Player web: the web half of the Android Movie Player.
 
-The web half of the Android Movie Player app, on the same
-media-playback_history CouchDB contract (one doc per video keyed by its
-relpath under the sync root; see sync.py). Mounted in the web-tools
-dispatcher at /personal/movies; a whole-vhost rewrite
-(movies.example.com -> /personal/movies{uri}) keeps browser URLs
-clean, so every frontend fetch is RELATIVE and routing is by hash (the
-pods/music pattern).
+One doc per video keyed by its relpath under the library root, on the
+shared media-playback_history CouchDB contract (see sync.py). The
+shared web-tools host mounts this blueprint at a tool prefix; a
+whole-vhost rewrite in front of the host keeps browser URLs clean, so
+every frontend fetch is RELATIVE and routing is by hash.
 
 The browser never talks to CouchDB and never holds DB keys: CouchDB
-access is server-side only (_couch.py, shared sops env).
+access is server-side only (couch.py, credentials from the host
+environment, no defaults).
 
-The catalog is scanned from disk (library.py): the video library at
-/path/to/videos that file sync mirrors to the phone. Videos
-stream with HTTP Range (send_file conditional=True -> 206). Clips are
-cut server-side with ffmpeg by stream copy into a Clips subfolder next
-to the source (the Android default destination). Rename and delete act
-on the same files the phone syncs, behind the path guard below.
+The catalog is scanned from disk (library.py): the configured video
+library (MOVIES_LIBRARY_DIR, required; see env.example), the same
+folder the Android Movie Player browses, so a file's path under that
+root is the relpath that keys its media-playback_history doc on every
+device. Videos stream with HTTP Range (send_file conditional=True ->
+206). Clips are cut server-side with ffmpeg by stream copy into a
+Clips subfolder next to the source (the Android default destination).
+Rename and delete act on the same files the phone's file sync mirrors,
+behind the path guard below.
 """
 
-import importlib.util
 import logging
 import os
 import re
 import subprocess
-import sys
 import time
 from pathlib import Path, PurePosixPath
 
-from flask import Flask, Response, jsonify, render_template, request, send_file
+from flask import Blueprint, Response, jsonify, render_template, request, send_file
 
-# server.py execs this file by path, so sibling modules (library, sync)
-# and the shared _couch must be importable — same as personal/music.
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from . import library as library_mod
+from . import sync as sync_mod
+from .couch import CouchDB
 
+bp = Blueprint("movie_player_web", __name__,
+               template_folder="templates", static_folder="static")
 
-def _sibling(name):
-    # Namespaced sibling load: a bare `import sync` returns whichever
-    # flask app's sync.py loaded first in the shared dispatcher process
-    # (music/pods/audiobooks also ship one) - see pods/app.py, 2026-11-28.
-    target = Path(__file__).parent / f"{name}.py"
-    existing = sys.modules.get(name)
-    if existing is not None and getattr(existing, "__file__", None) \
-            and Path(existing.__file__).resolve() == target.resolve():
-        return existing  # same file already loaded (e.g. by the tests)
-    spec = importlib.util.spec_from_file_location(f"{__name__}.{name}", target)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    sys.modules[name] = mod  # bare name too: tests patch siblings by it
-    spec.loader.exec_module(mod)
-    return mod
+# The package version, stamped on every response this blueprint
+# serves. The host deploys this package by fast-forwarding a serving
+# clone and restarting, so the header is the live version signal:
+# `curl -I` the page and compare with the repo.
+VERSION = "0.1.0"
 
 
-library_mod = _sibling("library")
-sync_mod = _sibling("sync")
-from _couch import CouchDB
+@bp.after_request
+def _version_header(response):
+    response.headers["X-Movie-Player-Web"] = VERSION
+    return response
 
-app = Flask(__name__)
-app.json.ensure_ascii = False
+
+@bp.after_request
+def no_cache(response):
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
 
 DB_NAME = os.getenv("MOVIES_DB", sync_mod.DB_NAME)
 
@@ -71,14 +68,21 @@ if not logging.getLogger().handlers:
     logging.basicConfig(level=logging.INFO)
 
 
+def register(host_app, url_prefix):
+    """Mount this tool on the shared web-tools host.
+
+    The mount contract: the host calls register() with its Flask app
+    and the URL prefix for this tool. The one host-level setting this
+    package depends on is unescaped UTF-8 JSON, which the standalone
+    app set for itself before the split; register() sets it on the
+    host so responses stay byte-identical.
+    """
+    host_app.json.ensure_ascii = False
+    host_app.register_blueprint(bp, url_prefix=url_prefix)
+
+
 def _db():
     return CouchDB(DB_NAME)
-
-
-@app.after_request
-def no_cache(response):
-    response.headers["Cache-Control"] = "no-cache"
-    return response
 
 
 def _safe_media_path(rel_path, playable_only=False):
@@ -89,6 +93,8 @@ def _safe_media_path(rel_path, playable_only=False):
     playable ones with playable_only); the target must resolve to a
     regular file under the root, so a symlink out of the tree fails too.
     """
+    if library_mod.LIBRARY_DIR is None:
+        return None
     if not isinstance(rel_path, str) or not rel_path or rel_path.startswith(("/", "\\")):
         return None
     if "\\" in rel_path or "\x00" in rel_path:
@@ -100,7 +106,7 @@ def _safe_media_path(rel_path, playable_only=False):
     allowed = library_mod.PLAYABLE_EXTS if playable_only else library_mod.VIDEO_EXTS
     if ext not in allowed:
         return None
-    root = library_mod.LIBRARY_DIR.resolve()
+    root = library_mod.require_root().resolve()
     target = (root / rel_path).resolve()
     if root not in target.parents or not target.is_file():
         return None
@@ -108,18 +114,18 @@ def _safe_media_path(rel_path, playable_only=False):
 
 
 def _relpath_of(target):
-    return target.resolve().relative_to(library_mod.LIBRARY_DIR.resolve()).as_posix()
+    return target.resolve().relative_to(library_mod.require_root().resolve()).as_posix()
 
 
 # --- page -------------------------------------------------------------------
 
 
-@app.route("/")
+@bp.route("/")
 def index():
     return render_template("index.html")
 
 
-@app.route("/api/health")
+@bp.route("/api/health")
 def health():
     return jsonify(ok=True, device=sync_mod.DEVICE, db=DB_NAME)
 
@@ -127,9 +133,15 @@ def health():
 # --- state ------------------------------------------------------------------
 
 
-@app.route("/api/state")
+@bp.route("/api/state")
 def api_state():
-    catalog = library_mod.scan()
+    try:
+        catalog = library_mod.scan()
+    except RuntimeError as exc:
+        # Required configuration missing: fail clearly instead of
+        # serving an empty catalog.
+        log.error("library unavailable: %s", exc)
+        return jsonify(error=str(exc), device=sync_mod.DEVICE, db=DB_NAME), 503
     history, history_error = {}, None
     try:
         history = sync_mod.get_history(
@@ -153,7 +165,7 @@ def api_state():
     )
 
 
-@app.route("/api/history")
+@bp.route("/api/history")
 def api_history():
     """Fresh pull for one video before the player opens it (the page's
     pre-play reconcile, like pods' /api/epone)."""
@@ -163,7 +175,7 @@ def api_history():
     return jsonify(history=sync_mod.get_one(_db(), rel))
 
 
-@app.route("/api/progress", methods=["POST"])
+@bp.route("/api/progress", methods=["POST"])
 def api_progress():
     """Body: {relpath, positionMs, speed?, durationMs?, finished?, kind?}.
     Writes position/speed/finished like the phone's PlaybackApi.put;
@@ -201,7 +213,7 @@ def api_progress():
 # --- video / thumbnails -----------------------------------------------------
 
 
-@app.route("/api/video")
+@bp.route("/api/video")
 def api_video():
     """Stream one video from the library with Range support (206). Only
     browser-playable containers: a non-playable file never opens the
@@ -212,7 +224,7 @@ def api_video():
     return send_file(target, conditional=True, max_age=0)
 
 
-@app.route("/api/thumb")
+@bp.route("/api/thumb")
 def api_thumb():
     target = _safe_media_path(request.args.get("path", ""))
     if target is None:
@@ -288,7 +300,7 @@ def _ffmpeg_cut(source, out, start_ms, dur_ms, audio):
     return ok, proc.stderr[-400:]
 
 
-@app.route("/api/clip", methods=["POST"])
+@bp.route("/api/clip", methods=["POST"])
 def api_clip():
     """Body: {relpath, startMs, endMs, name?}. Stream copy of
     [startMs, endMs] into <folder of the source>/Clips/<name><ext>;
@@ -365,7 +377,7 @@ def _rename_error(name, target):
     return None
 
 
-@app.route("/api/rename", methods=["POST"])
+@bp.route("/api/rename", methods=["POST"])
 def api_rename():
     """Body: {relpath, name}: rename ONE file inside its folder. Like
     the Android Folders tab the history doc is not re-keyed: progress
@@ -390,11 +402,11 @@ def api_rename():
     return jsonify(ok=True, relpath=_relpath_of(dest), name=dest.name)
 
 
-@app.route("/api/delete", methods=["POST"])
+@bp.route("/api/delete", methods=["POST"])
 def api_delete():
     """Body: {relpaths: [...]}: permanently delete media files from the
-    library (what file sync then removes from the phone). Every path is
-    validated before anything is removed."""
+    library (the phone's file sync then removes them from the phone).
+    Every path is validated before anything is removed."""
     body = request.get_json(force=True, silent=True) or {}
     rels = body.get("relpaths")
     if isinstance(rels, str):

@@ -1,7 +1,8 @@
+import importlib.util
 import subprocess
 from pathlib import Path
 
-APP_DIR = Path(__file__).resolve().parent.parent
+APP_DIR = Path(importlib.util.find_spec("movie_player_web").origin).parent
 
 
 def read(name):

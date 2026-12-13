@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-import library
+from movie_player_web import library
 from conftest import build_library, ffmpeg_stub
 
 

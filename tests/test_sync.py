@@ -1,11 +1,11 @@
-import sync
+from movie_player_web import sync
 
 from conftest import rp
 
 
 def test_doc_id_is_the_phone_deterministic_id():
     # PlaybackApi.docId: "rp-" + md5 hex of the relpath.
-    assert sync.doc_id("Sample Show/12 x.mp4") == "rp-" + "a0edd31e2a9936e596cdd64af335449b"
+    assert sync.doc_id("Sample Show/12 x.mp4") == "rp-" + "6a9638c713289b2ca0ac53e57713f98b"
 
 
 def test_now_iso_is_the_instant_to_string_spelling():

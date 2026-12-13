@@ -1,0 +1,16 @@
+# Machine-local Python artifacts.
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Private material never tracked here: local notes on this app live in
+# the estate home repo, and real configuration never enters the repo
+# (env.example is the tracked shape; the host provides real values).
+learnings/**
+.env
+.env.*
+*.local
