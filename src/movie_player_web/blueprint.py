@@ -122,7 +122,7 @@ def _relpath_of(target):
 
 @bp.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("movies.html")
 
 
 @bp.route("/api/health")

@@ -42,6 +42,31 @@ def test_index(client):
     assert r.status_code == 200 and b"Movies" in r.data and b"static/movies.js" in r.data
 
 
+def test_page_template_is_not_shadowable_by_siblings(tmp_path):
+    """The shared-host lesson (2026-12-14): Flask resolves a template
+    name against every mounted blueprint's folder in registration
+    order, so a first-registered sibling shipping its own index.html
+    shadowed this package's page on the real host. The page template
+    is named movies.html so no sibling can carry it; this test keeps
+    the rule pinned with a decoy blueprint mounted first, exactly the
+    shape the web-tools host has."""
+    import flask
+
+    decoy_dir = tmp_path / "decoy"
+    (decoy_dir / "templates").mkdir(parents=True)
+    (decoy_dir / "templates" / "index.html").write_text("<html>decoy</html>")
+    decoy = flask.Blueprint(
+        "decoy", __name__, template_folder=str(decoy_dir / "templates")
+    )
+    app = flask.Flask(__name__)
+    app.register_blueprint(decoy)  # first, like agent_inbox_web on the host
+    app_module.register(app, "/movies")
+    with app.test_client() as c:
+        html = c.get("/movies/").get_data(as_text=True)
+    assert "static/movies.js" in html
+    assert "decoy" not in html
+
+
 def test_responses_are_no_cache(client):
     r = client.get("/api/state")
     assert r.headers["Cache-Control"] == "no-cache"
