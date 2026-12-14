@@ -439,7 +439,10 @@ def scan():
     root = _scan_folder(lib, "", cache, movies) if lib.is_dir() else _empty_root()
     folders = list(root["subfolders"])
     if root["files"]:
-        folders.append({k: v for k, v in root.items() if k != "subfolders"})
+        # Same shape as every other folder entry: the frontend iterates
+        # f.subfolders unconditionally, and a root entry without the key
+        # broke the home page the first time a loose root file appeared.
+        folders.append({**root, "subfolders": []})
     return {
         "folders": folders,
         "movies": movies,

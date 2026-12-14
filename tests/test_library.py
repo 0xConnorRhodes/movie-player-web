@@ -29,8 +29,11 @@ def test_android_media_support_rules():
 def test_scan_mirrors_android_folder_order(lib):
     cat = library.scan()
     # Folders by name.lowercase(); the root's own files hang off a nameless
-    # folder listed last.
+    # folder listed last. Every folder entry carries the same shape, so
+    # the frontend can iterate subfolders without a special case (the
+    # missing key broke the home page on the first loose root file).
     assert [f["name"] for f in cat["folders"]] == ["Other", "Show", ""]
+    assert cat["folders"][2]["subfolders"] == []
     show = cat["folders"][1]
     assert [s["name"] for s in show["subfolders"]] == ["Clips"]
     # Files by name.lowercase(): a plain string sort, so EP10 sits between
