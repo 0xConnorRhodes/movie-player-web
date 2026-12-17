@@ -10,6 +10,13 @@ body{font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;background:va
 /* sections and rows */
 h2.sec{font-size:.82rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin:20px 0 8px 4px;display:flex;gap:8px;align-items:baseline}
 h2.sec .cnt{font-weight:400;text-transform:none;letter-spacing:0}
+/* breadcrumb (folder page): ancestors link back up, the current folder is plain text with its counts */
+.crumbs{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline;font-size:.9rem;color:var(--muted);margin:20px 0 8px 4px;min-width:0}
+.crumbs a{color:var(--muted);text-decoration:none;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40vw}
+.crumbs a:hover{color:var(--text);text-decoration:underline}
+.crumbs .sep{color:var(--muted)}
+.crumbs .cur{color:var(--text);font-weight:600;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40vw}
+.crumbs .cnt{font-size:.8rem;white-space:nowrap}
 .row{position:relative;display:flex;align-items:center;gap:10px;padding:6px 8px 6px 6px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);margin-bottom:6px}
 .row.dim .row-title{color:var(--muted)}
 .sel{flex:none;width:18px;height:18px;margin:0 2px;accent-color:var(--accent);cursor:pointer}
@@ -33,7 +40,8 @@ h2.sec .cnt{font-weight:400;text-transform:none;letter-spacing:0}
 .frow .fi{color:var(--accent)}
 .frow .fn{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.95rem}
 .frow .fc{color:var(--muted);font-size:.8rem}
-.frow.empty .fn{color:var(--muted)}
+/* not .empty: that is the centered empty-state paragraph style */
+.frow.is-empty .fn{color:var(--muted)}
 .hidden{display:none!important}
 .empty{color:var(--muted);text-align:center;padding:28px 16px;font-size:.9rem}
 .note{color:var(--muted);font-size:.82rem;text-align:center;padding:12px}

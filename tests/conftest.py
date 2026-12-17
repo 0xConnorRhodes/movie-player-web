@@ -195,6 +195,28 @@ def build_library(root):
     return files
 
 
+def build_nested_library(root):
+    """The folder-browse cases: three levels under Show (Season 1 holds
+    Specials), an empty subfolder, a top-level empty folder, a folder
+    that holds only a subfolder, and two videos loose in the root. The
+    file bytes never matter to the browse tests."""
+    files = {
+        "Show/EP1.mp4": b"EP1", "Show/Movie.mkv": b"MKV",
+        "Show/Season 1/EP2.mp4": b"EP2", "Show/Season 1/EP3.mp4": b"EP3",
+        "Show/Season 1/Specials/SP1.mp4": b"SP1",
+        "Other/clip.webm": b"WEBM",
+        "OnlySubs/Sub/A.mp4": b"A",
+        "Loose.mp4": b"loose", "Loose2.mp4": b"loose2",
+    }
+    for rel, data in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+    for empty in ("Show/Extras", "Empty"):
+        (root / empty).mkdir(parents=True, exist_ok=True)
+    return files
+
+
 def ffmpeg_stub(tmp_path, ok=True):
     """An ffmpeg stand-in: writes JPEG-magic bytes to its last argument
     (the output path), or fails."""

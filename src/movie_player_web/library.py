@@ -442,7 +442,8 @@ def scan():
         # Same shape as every other folder entry: the frontend iterates
         # f.subfolders unconditionally, and a root entry without the key
         # broke the home page the first time a loose root file appeared.
-        folders.append({**root, "subfolders": []})
+        # Its count is its own files, not the whole tree's.
+        folders.append({**root, "subfolders": [], "count": len(root["files"])})
     return {
         "folders": folders,
         "movies": movies,

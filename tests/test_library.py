@@ -33,7 +33,8 @@ def test_scan_mirrors_android_folder_order(lib):
     # the frontend can iterate subfolders without a special case (the
     # missing key broke the home page on the first loose root file).
     assert [f["name"] for f in cat["folders"]] == ["Other", "Show", ""]
-    assert cat["folders"][2]["subfolders"] == []
+    # ...and its count is its own files, not the whole tree's.
+    assert cat["folders"][2]["subfolders"] == [] and cat["folders"][2]["count"] == 1
     show = cat["folders"][1]
     assert [s["name"] for s in show["subfolders"]] == ["Clips"]
     # Files by name.lowercase(): a plain string sort, so EP10 sits between

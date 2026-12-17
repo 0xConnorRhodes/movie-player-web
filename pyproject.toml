@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "movie-player-web"
-version = "0.1.0"
+version = "0.2.0"
 description = "Movie Player web: the web half of the Android Movie Player, packaged as a Flask blueprint for a shared web-tools host."
 readme = "README.md"
 requires-python = ">=3.11"

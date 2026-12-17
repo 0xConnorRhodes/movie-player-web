@@ -4,7 +4,11 @@
    (the phone's file sync folder) plus every media-playback_history
    doc, keyed by relpath, that Android Movie Player and mpv also write.
    Home: one search box over the whole library, then Continue Watching,
-   Recents, and the folders in the Android displayed order as lists.
+   Recents, and the library's top-level folders as rows. A folder page
+   (hash #/folder/<rel>) lists that folder's subfolders and the videos
+   directly in it, never the videos deeper down, with a breadcrumb
+   (every ancestor up to Movies is a link) and a back arrow up one
+   level.
    Player: resumes from the doc and plays, writes position/speed/
    finished every 5 s and on pause/seek/finish (snapshots on seek and
    pause), speed per file, Previous Positions from the doc snapshots,
@@ -70,6 +74,9 @@ const P = { rel: null, timer: null, seekTimer: null, seekTarget: null, autoplay:
 let route = { name: "home", q: "" };
 let pollTimer = null;
 let dialogs = 0;
+// The caret position to restore in the search box after a search typed
+// on a folder or player page navigates home (see bindHeader).
+let searchCaret = null;
 
 function titleOf(m) { const i = m.file.lastIndexOf("."); return i > 0 ? m.file.slice(0, i) : m.file; }
 function durationOf(m) { const h = S.history[m.relpath]; return m.durationMs || (h && h.durationMs) || 0; }
@@ -109,19 +116,37 @@ function parseRoute() {
   if (path.startsWith("folder/")) return { name: "folder", rel: decodeURIComponent(path.slice(7)), q };
   return { name: "home", q };
 }
+// `back` is true on the player page (the browser history: the list the
+// video was opened from) or the hash of the parent folder on a folder
+// page (up one level, whatever the browser history holds).
 function header(back) {
-  return `<div class="topbar">${back ? '<button class="icon-btn" id="back" aria-label="Back">&#8592;</button>' : ""}<h1>Movies</h1><input id="search" type="search" placeholder="Search all videos" value="${esc(route.q)}" autocomplete="off"></div>`;
+  const up = typeof back === "string" ? ` data-up="${esc(back)}"` : "";
+  return `<div class="topbar">${back ? `<button class="icon-btn" id="back" aria-label="Back"${up}>&#8592;</button>` : ""}<h1>Movies</h1><input id="search" type="search" placeholder="Search all videos" value="${esc(route.q)}" autocomplete="off"></div>`;
 }
 function bindHeader() {
-  $("#back")?.addEventListener("click", () => { if (history.length > 1) history.back(); else location.hash = "#/"; });
+  $("#back")?.addEventListener("click", (ev) => {
+    const up = ev.currentTarget.dataset.up;
+    if (up) location.hash = up;
+    else if (history.length > 1) history.back();
+    else location.hash = "#/";
+  });
   const s = $("#search");
   if (!s) return;
   s.addEventListener("input", () => {
     route.q = s.value;
-    history.replaceState(null, "", "#/" + (s.value ? "?q=" + enc(s.value) : ""));
-    const body = $("#home-body");
-    if (body) renderHomeBody(body);
+    const hash = "#/" + (s.value ? "?q=" + enc(s.value) : "");
+    if (route.name === "home") {
+      history.replaceState(null, "", hash);
+      const body = $("#home-body");
+      if (body) renderHomeBody(body);
+    } else {
+      // The search is over the whole library, so from a folder or player
+      // page it goes to the home results; the caret stays in the box.
+      searchCaret = s.selectionStart;
+      location.hash = hash;
+    }
   });
+  if (searchCaret != null) { s.focus(); s.setSelectionRange(searchCaret, searchCaret); searchCaret = null; }
 }
 
 function render() {
@@ -175,8 +200,41 @@ function rowHtml(m) {
   </div>`;
 }
 
+// A folder row names the folder and says what is in it: the video count
+// is the whole subtree (the scan's count), subfolders are the direct
+// ones. Videos sitting loose in the library root hang off a nameless
+// folder entry listed last, shown as "Loose files" so they stay
+// reachable without putting every one of them on the home page.
+function countLabel(f) {
+  const n = f.count || 0, subs = (f.subfolders || []).length;
+  const out = [];
+  if (n) out.push(n + " video" + (n === 1 ? "" : "s"));
+  if (subs) out.push(subs + " subfolder" + (subs === 1 ? "" : "s"));
+  return out.length ? out.join(", ") : "empty";
+}
+function folderName(f) { return f.name || "Loose files"; }
+function folderHash(rel) { return "#/folder/" + enc(rel); }
+function parentHash(f) {
+  const i = f.relpath.lastIndexOf("/");
+  return i < 0 ? "#/" : folderHash(f.relpath.slice(0, i));
+}
 function folderRow(f) {
-  return `<a class="frow${f.count ? "" : " empty"}" href="#/folder/${enc(f.relpath)}"><span class="fi">&#128193;</span><span class="fn">${esc(f.name)}</span><span class="fc">${f.count ? f.count + " video" + (f.count === 1 ? "" : "s") : "empty"}</span><span class="fc">&#8250;</span></a>`;
+  const empty = !f.count && !(f.subfolders || []).length;
+  return `<a class="frow${empty ? " is-empty" : ""}" href="${folderHash(f.relpath)}"><span class="fi">&#128193;</span><span class="fn">${esc(folderName(f))}</span><span class="fc">${countLabel(f)}</span><span class="fc">&#8250;</span></a>`;
+}
+// Breadcrumb, e.g. Movies / Show / Season 1: every ancestor is a link
+// back up to that folder (Movies is the home page's folder list), the
+// current folder is plain text followed by its counts.
+function crumbs(f) {
+  let html = '<nav class="crumbs" aria-label="Breadcrumb"><a href="#/">Movies</a>';
+  const parts = f.relpath.split("/");
+  let rel = "";
+  for (const part of parts.slice(0, -1)) {
+    rel = rel ? rel + "/" + part : part;
+    html += `<span class="sep">&#8250;</span><a href="${folderHash(rel)}">${esc(part)}</a>`;
+  }
+  html += `<span class="sep">&#8250;</span><span class="cur">${esc(folderName(f))}</span><span class="cnt">${countLabel(f)}</span></nav>`;
+  return html;
 }
 
 function folderBody(f) {
@@ -208,7 +266,8 @@ function renderHomeBody(body) {
     if (S.historyError) html += `<p class="note\">Playback history unavailable: ${esc(S.historyError)}</p>`;
     html += sec("Continue Watching", watching.length) + (watching.length ? watching.map(rowHtml).join("") : '<p class="empty">Nothing in progress.</p>');
     html += sec("Recents", recents.length) + (recents.length ? recents.map(rowHtml).join("") : '<p class="empty">Nothing watched yet.</p>');
-    for (const f of S.folders) html += sec(f.name || "Loose files", f.count) + folderBody(f);
+    // The library's top-level folders only: each opens its own page.
+    html += sec("Folders", S.folders.length) + (S.folders.length ? S.folders.map(folderRow).join("") : '<p class="empty">No folders in the library.</p>');
     if (S.probing > 0) html += `<p class="note">Probing durations: ${S.probing} left</p>`;
     body.innerHTML = html;
   }
@@ -217,8 +276,8 @@ function renderHomeBody(body) {
 
 function renderFolder() {
   const f = findFolder(route.rel);
-  if (!f) { appEl.innerHTML = header(true) + '<p class="empty">Folder not found.</p>'; bindHeader(); updateBulk(); return; }
-  appEl.innerHTML = header(true) + sec(f.name || "Loose files", f.count) + folderBody(f);
+  if (!f) { appEl.innerHTML = header("#/") + '<p class="empty">Folder not found.</p>'; bindHeader(); updateBulk(); return; }
+  appEl.innerHTML = header(parentHash(f)) + crumbs(f) + folderBody(f);
   bindHeader(); bindList(appEl); updateBulk();
 }
 
