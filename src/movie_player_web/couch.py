@@ -63,3 +63,26 @@ class CouchDB:
             for row in resp.json()["rows"]
             if "doc" in row and not row["doc"].get("_id", "").startswith("_design")
         ]
+
+
+def validate_user(name, password, url=None):
+    """True when CouchDB accepts these credentials for this user.
+
+    The Android app already stores scoped CouchDB sync credentials on
+    device; the app-facing download API reuses them as HTTP Basic auth
+    and validates them here against CouchDB itself, so no second
+    secret exists to enter or store. Raises requests.RequestException
+    when CouchDB cannot be reached, so callers can tell "bad
+    credentials" (False) from "cannot check right now".
+    """
+    resp = requests.post(
+        f"{(url or _get_url())}/_session",
+        json={"name": name, "password": password},
+        timeout=10,
+    )
+    if resp.status_code == 200:
+        return resp.json().get("name") == name
+    if resp.status_code in (400, 401):
+        return False
+    resp.raise_for_status()
+    return False

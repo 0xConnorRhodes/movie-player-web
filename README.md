@@ -38,6 +38,40 @@ document ids never travel in a URL path. `finished` is always written
 as the computed value, so rewatches clear it. The Android app and an
 mpv script write the same documents.
 
+## App download API
+
+The Android app browses and selectively downloads from the library
+through four endpoints under `/api/app/`. The browser SSO the web UI
+sits behind does not apply here (the host exempts this prefix at the
+proxy); instead every request carries HTTP Basic auth with the scoped
+CouchDB sync credentials the app already stores on device, validated
+server-side against CouchDB. Only usernames in `MOVIES_APP_USERS`
+(default `movie-player`, the Android app user) are accepted. Nothing
+new to enter in the app beyond the sync credentials it already has.
+
+- `GET /api/app/catalog` returns `{generatedAt, probing, movies}`.
+  Each movie carries `relpath` (the playback-sync key), `file`,
+  `folder`, `ext`, `size` in bytes, `mtime`, `durationMs` (null
+  until the background probe fills it; `probing` counts those), and
+  thumbnail availability (`thumb` boolean, `thumbState` one of
+  `cached`, `missing`, `failed`).
+- `GET /api/app/thumb?path=<relpath>` returns the thumbnail JPEG, or
+  404 with `Retry-After` while it is still generating.
+- `GET /api/app/download?path=<relpath>` returns the file bytes for
+  any container the app plays. Range requests are honored (206 with
+  `Content-Range`), so an interrupted download resumes from its byte
+  offset.
+- `POST /api/app/delete` with body `{"relpath": "..."}` deletes the
+  file from the library; the app Delete action means everywhere, and
+  other devices mirror the deletion from the next catalog. A missing
+  file is a clean 404; a malformed or escaping relpath is 400.
+
+Unauthenticated or wrongly authenticated requests get 401. If the
+credential check itself is unavailable, the API answers 503 rather
+than guessing. A rename on the server is a delete plus a new file;
+the catalog carries no identity across renames.
+
+
 ## Development
 
 ```
