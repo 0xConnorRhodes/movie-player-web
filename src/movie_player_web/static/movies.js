@@ -261,7 +261,7 @@ function renderHomeBody(body) {
       : `<p class="empty">No videos match "${esc(route.q.trim())}".</p>`);
   } else {
     const watching = S.movies.filter((m) => isWatching(S.history[m.relpath], m)).sort(byUpdated);
-    const recents = S.movies.filter((m) => S.history[m.relpath]).sort(byUpdated).slice(0, 12);
+    const recents = S.movies.filter((m) => S.history[m.relpath] && !isFinished(S.history[m.relpath], m)).sort(byUpdated).slice(0, 12);
     let html = "";
     if (S.historyError) html += `<p class="note\">Playback history unavailable: ${esc(S.historyError)}</p>`;
     html += sec("Continue Watching", watching.length) + (watching.length ? watching.map(rowHtml).join("") : '<p class="empty">Nothing in progress.</p>');

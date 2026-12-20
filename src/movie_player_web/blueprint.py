@@ -45,7 +45,7 @@ bp = Blueprint("movie_player_web", __name__,
 # serves. The host deploys this package by fast-forwarding a serving
 # clone and restarting, so the header is the live version signal:
 # `curl -I` the page and compare with the repo.
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 
 @bp.after_request

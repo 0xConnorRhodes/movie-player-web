@@ -112,9 +112,10 @@ def test_state_carries_the_nested_tree_with_counts(client):
 def test_home_lists_top_level_folders_and_no_videos_from_inside_them(client):
     home = render(client, "#/")["#/"]
     assert home.index("Continue Watching") < home.index("Recents") < home.index("Folders")
-    # Only the two videos with playback history are rows on the home
-    # page (Continue Watching, Recents); nothing from inside a folder.
-    assert rows(home) == ["Show/EP1.mp4", "Other/clip.webm", "Show/EP1.mp4"]
+    # Only the in-progress video is a row on the home page (Continue
+    # Watching and Recents); the finished one is not in Recents, and
+    # nothing from inside a folder shows.
+    assert rows(home) == ["Show/EP1.mp4", "Show/EP1.mp4"]
     assert "Folders <span class=\"cnt\">5</span>" in home
     assert hrefs(home) == ["#/folder/Empty", "#/folder/OnlySubs", "#/folder/Other", "#/folder/Show", "#/folder/"]
     assert 'data-rel="Show/Season 1/EP2.mp4"' not in home and "SP1" not in home
@@ -202,3 +203,11 @@ def test_search_typed_on_a_folder_page_goes_to_the_home_results(client):
     pages = render(client, "#/folder/Show", {"type": "loose", "label": "typed"})
     assert rows(pages["typed"]) == ["Loose.mp4", "Loose2.mp4"]
     assert "Results <span class=\"cnt\">2</span>" in pages["typed"] and "crumbs" not in pages["typed"]
+
+
+def test_finished_stays_findable_in_search_and_folder(client):
+    results = render(client, "#/", {"type": "clip", "label": "results"})["results"]
+    assert rows(results) == ["Other/clip.webm"]
+    assert "Finished" in results
+    folder = render(client, "#/folder/Other")["#/folder/Other"]
+    assert rows(folder) == ["Other/clip.webm"]
